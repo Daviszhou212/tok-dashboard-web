@@ -1,0 +1,17 @@
+# Runtime outputs
+data/
+logs/
+stdout
+tokscale-graph-test.json
+
+# Dependency directories
+node_modules/
+
+# OS/editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+
+# Logs
+*.log
