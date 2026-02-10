@@ -36,6 +36,23 @@ const MIME_TYPES = {
   ".ico": "image/x-icon",
 };
 
+const PRICING_OVERRIDE_VERSION = "2026-02-10-gpt-5.2-codex-for-5.3-v1";
+const PRICING_OVERRIDE_EFFECTIVE_DATE = "2026-02-10";
+
+const PRICING_MODEL_ALIASES = Object.freeze({
+  "gpt-5.3-codex": "gpt-5.2-codex",
+  "chatgpt5.3-codex": "gpt-5.2-codex",
+});
+
+const PRICING_TABLE = Object.freeze({
+  "gpt-5.2-codex": Object.freeze({
+    inputCostPerToken: 0.00000175,
+    outputCostPerToken: 0.000014,
+    cacheReadInputTokenCost: 0.000000175,
+    cacheCreationInputTokenCost: 0,
+  }),
+});
+
 function nowStamp() {
   const d = new Date();
   const y = d.getFullYear();
@@ -73,6 +90,62 @@ function totalTokensFromParts(input, output, cacheRead, cacheWrite, reasoning) {
     toNumber(cacheWrite) +
     toNumber(reasoning)
   );
+}
+
+function normalizeModelIdForPricing(modelId) {
+  return String(modelId ?? "").trim().toLowerCase();
+}
+
+function resolvePricingModelId(modelId) {
+  const normalized = normalizeModelIdForPricing(modelId);
+  return PRICING_MODEL_ALIASES[normalized] || normalized;
+}
+
+function getPricingRule(modelId) {
+  const pricingKey = resolvePricingModelId(modelId);
+  return PRICING_TABLE[pricingKey] || null;
+}
+
+function calculateModelCost(modelId, input, output, cacheRead, cacheWrite, fallbackCost = 0) {
+  const pricing = getPricingRule(modelId);
+  if (!pricing) return toNumber(fallbackCost);
+  return (
+    toNumber(input) * toNumber(pricing.inputCostPerToken) +
+    toNumber(output) * toNumber(pricing.outputCostPerToken) +
+    toNumber(cacheRead) * toNumber(pricing.cacheReadInputTokenCost) +
+    toNumber(cacheWrite) * toNumber(pricing.cacheCreationInputTokenCost)
+  );
+}
+
+function computeContributionEntryCost(entry) {
+  const input = toNumber(entry?.tokens?.input);
+  const output = toNumber(entry?.tokens?.output);
+  const cacheRead = toNumber(entry?.tokens?.cacheRead);
+  const cacheWrite = toNumber(entry?.tokens?.cacheWrite);
+  return calculateModelCost(entry?.modelId, input, output, cacheRead, cacheWrite, entry?.cost);
+}
+
+function computeContributionCost(contribution) {
+  const sources = Array.isArray(contribution?.sources) ? contribution.sources : [];
+  if (sources.length === 0) return toNumber(contribution?.totals?.cost);
+  return sources.reduce((sum, entry) => sum + computeContributionEntryCost(entry), 0);
+}
+
+function monthKeyFromDate(dateText) {
+  const text = String(dateText ?? "");
+  if (/^\d{4}-\d{2}-\d{2}$/.test(text)) return text.slice(0, 7);
+  if (/^\d{4}-\d{2}$/.test(text)) return text;
+  return text.length >= 7 ? text.slice(0, 7) : "unknown";
+}
+
+function buildPricingOverrideMeta(appliedAt = new Date().toISOString()) {
+  return {
+    version: PRICING_OVERRIDE_VERSION,
+    effectiveDate: PRICING_OVERRIDE_EFFECTIVE_DATE,
+    appliedAt,
+    aliases: PRICING_MODEL_ALIASES,
+    pricing: PRICING_TABLE,
+  };
 }
 
 function sendJson(res, statusCode, payload) {
@@ -245,7 +318,14 @@ function aggregateSourcesFromContributions(contributions) {
       target.cacheWrite += cacheWrite;
       target.reasoning += reasoning;
       target.tokens += totalTokensFromParts(input, output, cacheRead, cacheWrite, reasoning);
-      target.cost += toNumber(entry.cost);
+      target.cost += calculateModelCost(
+        entry.modelId,
+        input,
+        output,
+        cacheRead,
+        cacheWrite,
+        entry.cost
+      );
       target.messages += toNumber(entry.messages);
       if (entry.modelId) target.models.add(String(entry.modelId));
     }
@@ -285,7 +365,7 @@ function mapModelEntries(entries) {
       reasoning,
       total: totalTokensFromParts(input, output, cacheRead, cacheWrite, reasoning),
       messageCount: toNumber(item.messageCount),
-      cost: toNumber(item.cost),
+      cost: calculateModelCost(item.model, input, output, cacheRead, cacheWrite, item.cost),
     };
   });
 }
@@ -304,8 +384,8 @@ function mapDailyContributions(contributions) {
       cacheRead,
       cacheWrite,
       reasoning,
-      total: toNumber(item.totals?.tokens),
-      cost: toNumber(item.totals?.cost),
+      total: totalTokensFromParts(input, output, cacheRead, cacheWrite, reasoning),
+      cost: computeContributionCost(item),
       messages: toNumber(item.totals?.messages),
       intensity: toNumber(item.intensity),
     };
@@ -332,6 +412,53 @@ function mapMonthlyEntries(entries) {
   });
 }
 
+function mapMonthlyFromContributions(contributions, fallbackEntries) {
+  const monthMap = new Map();
+  for (const day of contributions ?? []) {
+    const month = monthKeyFromDate(day.date);
+    if (!monthMap.has(month)) {
+      monthMap.set(month, {
+        month,
+        input: 0,
+        output: 0,
+        cacheRead: 0,
+        cacheWrite: 0,
+        messageCount: 0,
+        cost: 0,
+        models: new Set(),
+      });
+    }
+    const target = monthMap.get(month);
+    target.input += toNumber(day.tokenBreakdown?.input);
+    target.output += toNumber(day.tokenBreakdown?.output);
+    target.cacheRead += toNumber(day.tokenBreakdown?.cacheRead);
+    target.cacheWrite += toNumber(day.tokenBreakdown?.cacheWrite);
+    target.messageCount += toNumber(day.totals?.messages);
+    target.cost += computeContributionCost(day);
+    for (const sourceEntry of day.sources ?? []) {
+      if (sourceEntry.modelId) target.models.add(String(sourceEntry.modelId));
+    }
+  }
+
+  if (monthMap.size === 0) {
+    return mapMonthlyEntries(fallbackEntries);
+  }
+
+  return [...monthMap.values()]
+    .map((entry) => ({
+      month: entry.month,
+      input: entry.input,
+      output: entry.output,
+      cacheRead: entry.cacheRead,
+      cacheWrite: entry.cacheWrite,
+      total: totalTokensFromParts(entry.input, entry.output, entry.cacheRead, entry.cacheWrite, 0),
+      messageCount: entry.messageCount,
+      cost: entry.cost,
+      models: [...entry.models],
+    }))
+    .sort((a, b) => a.month.localeCompare(b.month));
+}
+
 function buildWindowInfo(body, graphData, filterInfo) {
   const graphRange = graphData?.meta?.dateRange ?? {};
   const result = {
@@ -342,6 +469,71 @@ function buildWindowInfo(body, graphData, filterInfo) {
     sourceFilters: filterInfo.selectedSources,
   };
   return result;
+}
+
+function sumCost(rows) {
+  return (rows ?? []).reduce((sum, row) => sum + toNumber(row.cost), 0);
+}
+
+function buildSummaryFromTokscaleData({
+  overview,
+  monthly,
+  graph,
+  refreshOptions,
+  filterInfo,
+  generatedAt,
+  rawMeta,
+  performance,
+  existingWindow,
+}) {
+  const models = mapModelEntries(overview?.entries);
+  const daily = mapDailyContributions(graph?.contributions);
+  const monthlyData = mapMonthlyFromContributions(graph?.contributions, monthly?.entries);
+  const sources = aggregateSourcesFromContributions(graph?.contributions);
+
+  const totals = {
+    input: toNumber(overview?.totalInput),
+    output: toNumber(overview?.totalOutput),
+    cacheRead: toNumber(overview?.totalCacheRead),
+    cacheWrite: toNumber(overview?.totalCacheWrite),
+    tokens: totalTokensFromParts(
+      overview?.totalInput,
+      overview?.totalOutput,
+      overview?.totalCacheRead,
+      overview?.totalCacheWrite,
+      0
+    ),
+    messages: toNumber(overview?.totalMessages),
+    cost: sumCost(models),
+  };
+
+  const averagePerDayCost = daily.length > 0 ? sumCost(daily) / daily.length : 0;
+  const maxSingleDayCost = daily.length > 0 ? Math.max(...daily.map((item) => toNumber(item.cost))) : 0;
+
+  return {
+    generatedAt: generatedAt || new Date().toISOString(),
+    window: existingWindow || buildWindowInfo(refreshOptions, graph, filterInfo),
+    totals,
+    models,
+    daily,
+    monthly: monthlyData,
+    sources,
+    stats: {
+      activeDays: toNumber(graph?.summary?.activeDays),
+      totalDays: toNumber(graph?.summary?.totalDays),
+      averagePerDayCost,
+      maxSingleDayCost,
+      sourceCount: sources.length,
+      modelCount: models.length,
+    },
+    raw: rawMeta,
+    performance: {
+      totalMs: toNumber(performance?.totalMs),
+      reportMs: toNumber(performance?.reportMs),
+      monthlyMs: toNumber(performance?.monthlyMs),
+    },
+    pricingOverride: buildPricingOverrideMeta(),
+  };
 }
 
 async function refreshData(refreshOptions) {
@@ -389,44 +581,14 @@ async function refreshData(refreshOptions) {
   const graphRaw = await fsp.readFile(graphPath, "utf8");
   const graph = parseJsonSafe(graphRaw, "graph output");
 
-  const models = mapModelEntries(overview.entries);
-  const daily = mapDailyContributions(graph.contributions);
-  const monthlyData = mapMonthlyEntries(monthly.entries);
-  const sources = aggregateSourcesFromContributions(graph.contributions);
-
-  const totals = {
-    input: toNumber(overview.totalInput),
-    output: toNumber(overview.totalOutput),
-    cacheRead: toNumber(overview.totalCacheRead),
-    cacheWrite: toNumber(overview.totalCacheWrite),
-    tokens: totalTokensFromParts(
-      overview.totalInput,
-      overview.totalOutput,
-      overview.totalCacheRead,
-      overview.totalCacheWrite,
-      0
-    ),
-    messages: toNumber(overview.totalMessages),
-    cost: toNumber(overview.totalCost),
-  };
-
-  const summary = {
+  const summary = buildSummaryFromTokscaleData({
+    overview,
+    monthly,
+    graph,
+    refreshOptions,
+    filterInfo,
     generatedAt: new Date().toISOString(),
-    window: buildWindowInfo(refreshOptions, graph, filterInfo),
-    totals,
-    models,
-    daily,
-    monthly: monthlyData,
-    sources,
-    stats: {
-      activeDays: toNumber(graph.summary?.activeDays),
-      totalDays: toNumber(graph.summary?.totalDays),
-      averagePerDayCost: toNumber(graph.summary?.averagePerDay),
-      maxSingleDayCost: toNumber(graph.summary?.maxCostInSingleDay),
-      sourceCount: Array.isArray(graph.summary?.sources) ? graph.summary.sources.length : 0,
-      modelCount: Array.isArray(graph.summary?.models) ? graph.summary.models.length : models.length,
-    },
-    raw: {
+    rawMeta: {
       folder: path.relative(ROOT_DIR, runRawDir).replace(/\\/g, "/"),
       files: {
         overview: path.relative(ROOT_DIR, overviewPath).replace(/\\/g, "/"),
@@ -440,10 +602,138 @@ async function refreshData(refreshOptions) {
       reportMs: toNumber(overview.processingTimeMs),
       monthlyMs: toNumber(monthly.processingTimeMs),
     },
-  };
+  });
 
   await fsp.writeFile(SUMMARY_PATH, JSON.stringify(summary, null, 2), "utf8");
   return summary;
+}
+
+function resolveProjectPath(relativePath) {
+  if (typeof relativePath !== "string" || relativePath.length === 0) return null;
+  const normalized = path.normalize(path.join(ROOT_DIR, relativePath));
+  if (!normalized.startsWith(ROOT_DIR)) return null;
+  return normalized;
+}
+
+function hasCurrentPricingOverride(summary) {
+  return summary?.pricingOverride?.version === PRICING_OVERRIDE_VERSION;
+}
+
+async function rebuildSummaryFromRawFiles(summary) {
+  const rawFiles = summary?.raw?.files || {};
+  const overviewPath = resolveProjectPath(rawFiles.overview);
+  const monthlyPath = resolveProjectPath(rawFiles.monthly);
+  const graphPath = resolveProjectPath(rawFiles.graph);
+  const safeMonthlyPath = monthlyPath && fs.existsSync(monthlyPath) ? monthlyPath : null;
+
+  if (!overviewPath || !graphPath) return null;
+  if (!fs.existsSync(overviewPath) || !fs.existsSync(graphPath)) return null;
+
+  try {
+    const overviewText = await fsp.readFile(overviewPath, "utf8");
+    const graphText = await fsp.readFile(graphPath, "utf8");
+    const monthlyText = safeMonthlyPath
+      ? await fsp.readFile(safeMonthlyPath, "utf8")
+      : "{\"entries\":[]}";
+    const overview = parseJsonSafe(overviewText, "raw overview");
+    const monthly = parseJsonSafe(monthlyText, "raw monthly");
+    const graph = parseJsonSafe(graphText, "raw graph");
+
+    const filterInfo = {
+      preset: typeof summary?.window?.preset === "string" ? summary.window.preset : "all",
+      selectedSources: Array.isArray(summary?.window?.sourceFilters) ? summary.window.sourceFilters : [],
+    };
+
+    return buildSummaryFromTokscaleData({
+      overview,
+      monthly,
+      graph,
+      refreshOptions: {},
+      filterInfo,
+      generatedAt: String(summary?.generatedAt || new Date().toISOString()),
+      rawMeta: summary?.raw || {
+        folder: path.relative(ROOT_DIR, path.dirname(graphPath)).replace(/\\/g, "/"),
+        files: rawFiles,
+      },
+      performance: summary?.performance || {},
+      existingWindow: summary?.window || null,
+    });
+  } catch {
+    return null;
+  }
+}
+
+function applySummaryOverrideFallback(summary) {
+  const next = summary && typeof summary === "object" ? JSON.parse(JSON.stringify(summary)) : {};
+  const models = Array.isArray(next.models) ? next.models : [];
+
+  const patchedModels = models.map((item) => {
+    const input = toNumber(item.input);
+    const output = toNumber(item.output);
+    const cacheRead = toNumber(item.cacheRead);
+    const cacheWrite = toNumber(item.cacheWrite);
+    return {
+      ...item,
+      cost: calculateModelCost(item.model, input, output, cacheRead, cacheWrite, item.cost),
+    };
+  });
+
+  const oldTotalCost = toNumber(next?.totals?.cost);
+  const newTotalCost = sumCost(patchedModels);
+  const scale = oldTotalCost > 0 ? newTotalCost / oldTotalCost : 1;
+
+  next.models = patchedModels;
+  next.totals = {
+    ...(next.totals || {}),
+    cost: newTotalCost,
+  };
+
+  if (Array.isArray(next.sources)) {
+    next.sources = next.sources.map((item) => ({
+      ...item,
+      cost: toNumber(item.cost) * scale,
+    }));
+  }
+
+  if (Array.isArray(next.daily)) {
+    next.daily = next.daily.map((item) => ({
+      ...item,
+      cost: toNumber(item.cost) * scale,
+    }));
+  }
+
+  const dailyCosts = Array.isArray(next.daily) ? next.daily.map((item) => toNumber(item.cost)) : [];
+  const maxSingleDayCost = dailyCosts.length > 0 ? Math.max(...dailyCosts) : 0;
+  const averagePerDayCost =
+    dailyCosts.length > 0 ? dailyCosts.reduce((sum, cost) => sum + cost, 0) / dailyCosts.length : 0;
+
+  next.stats = {
+    ...(next.stats || {}),
+    averagePerDayCost,
+    maxSingleDayCost,
+  };
+  next.pricingOverride = {
+    ...buildPricingOverrideMeta(),
+    fallbackApplied: true,
+  };
+
+  return next;
+}
+
+async function ensureSummaryPricingOverride(summary) {
+  if (hasCurrentPricingOverride(summary)) {
+    return summary;
+  }
+
+  const rebuilt = await rebuildSummaryFromRawFiles(summary);
+  if (rebuilt) {
+    await fsp.writeFile(SUMMARY_PATH, JSON.stringify(rebuilt, null, 2), "utf8");
+    return rebuilt;
+  }
+
+  const fallback = applySummaryOverrideFallback(summary);
+  await fsp.writeFile(SUMMARY_PATH, JSON.stringify(fallback, null, 2), "utf8");
+  return fallback;
 }
 
 async function serveStatic(req, res, pathname) {
@@ -477,7 +767,7 @@ async function handleApi(req, res, pathname) {
       return;
     }
     const text = await fsp.readFile(SUMMARY_PATH, "utf8");
-    const summary = parseJsonSafe(text, "summary.json");
+    const summary = await ensureSummaryPricingOverride(parseJsonSafe(text, "summary.json"));
     sendJson(res, 200, { ok: true, summary });
     return;
   }
@@ -542,4 +832,3 @@ bootstrap().catch((error) => {
   console.error("[tok] 启动失败:", error);
   process.exit(1);
 });
-
