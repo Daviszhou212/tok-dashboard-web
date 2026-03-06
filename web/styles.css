@@ -373,6 +373,17 @@ input[type="date"]::-webkit-calendar-picker-indicator {
   font-weight: 600;
 }
 
+.panel-head-stack {
+  align-items: flex-start;
+}
+
+.panel-note {
+  margin-top: 6px;
+  color: var(--text-2);
+  font-size: 13px;
+  line-height: 1.45;
+}
+
 .inline-actions {
   display: flex;
   gap: 8px;
@@ -394,6 +405,105 @@ input[type="date"]::-webkit-calendar-picker-indicator {
   border: 1px solid var(--line);
   border-radius: 11px;
   background: var(--surface-strong);
+}
+
+.pricing-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+.meta-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--surface-strong);
+  color: var(--text-2);
+  font-size: 12px;
+}
+
+.meta-chip strong {
+  color: var(--text-1);
+  font-weight: 600;
+}
+
+.meta-chip-wide {
+  border-radius: 12px;
+  max-width: 100%;
+}
+
+.meta-links {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  margin-left: auto;
+  font-size: 12px;
+}
+
+.meta-links a {
+  color: var(--accent);
+  text-decoration: none;
+}
+
+.meta-links a:hover {
+  text-decoration: underline;
+}
+
+.model-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.model-title-line {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.model-id {
+  color: var(--text-3);
+  font-size: 11px;
+}
+
+.model-badge,
+.status-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 4px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.model-badge.is-used {
+  background: var(--accent-soft);
+  color: var(--text-1);
+}
+
+.status-pill.is-available {
+  background: rgba(15, 118, 110, 0.14);
+  color: #0f766e;
+}
+
+.status-pill.is-deprecated {
+  background: rgba(180, 83, 9, 0.14);
+  color: #b45309;
+}
+
+.status-pill.is-unavailable {
+  background: rgba(192, 54, 63, 0.12);
+  color: var(--danger);
+}
+
+.note-cell {
+  white-space: normal;
+  min-width: 260px;
+  line-height: 1.45;
 }
 
 table {
@@ -475,6 +585,16 @@ tbody tr:hover {
 
   .metric p {
     font-size: 26px;
+  }
+
+  .pricing-meta {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .meta-links {
+    margin-left: 0;
+    flex-wrap: wrap;
   }
 }
 

@@ -5,7 +5,7 @@ const path = require("node:path");
 const { spawn, exec } = require("node:child_process");
 
 const HOST = "127.0.0.1";
-const PORT = 8787;
+const PORT = 8788;
 const ROOT_DIR = __dirname;
 const WEB_DIR = path.join(ROOT_DIR, "web");
 const DATA_DIR = path.join(ROOT_DIR, "data");
@@ -36,22 +36,221 @@ const MIME_TYPES = {
   ".ico": "image/x-icon",
 };
 
-const PRICING_OVERRIDE_VERSION = "2026-02-10-gpt-5.2-codex-for-5.3-v1";
-const PRICING_OVERRIDE_EFFECTIVE_DATE = "2026-02-10";
+const PRICING_OVERRIDE_VERSION = "2026-03-06-openai-standard-pricing-v2";
+const PRICING_OVERRIDE_EFFECTIVE_DATE = "2026-03-06";
+const PRICING_OVERRIDE_VERIFIED_AT = "2026-03-06";
+const PRICING_TIER = "standard";
+const PRICING_SOURCE_URLS = Object.freeze([
+  "https://developers.openai.com/api/docs/models",
+  "https://developers.openai.com/api/docs/pricing",
+  "https://openai.com/api/pricing/",
+]);
+const CODEX_PRICING_SOURCE_URLS = Object.freeze([
+  "https://developers.openai.com/codex/pricing",
+  "https://developers.openai.com/api/docs/pricing",
+]);
 
 const PRICING_MODEL_ALIASES = Object.freeze({
-  "gpt-5.3-codex": "gpt-5.2-codex",
-  "chatgpt5.3-codex": "gpt-5.2-codex",
+  "chatgpt5.3-codex": "gpt-5.3-codex",
+  "chatgpt-5.3-codex": "gpt-5.3-codex",
 });
 
-const PRICING_TABLE = Object.freeze({
-  "gpt-5.2-codex": Object.freeze({
-    inputCostPerToken: 0.00000175,
-    outputCostPerToken: 0.000014,
-    cacheReadInputTokenCost: 0.000000175,
-    cacheCreationInputTokenCost: 0,
+// Keep the official USD / 1M token prices readable, then derive per-token costs below.
+const PRICING_PER_MILLION_TABLE = Object.freeze(
+  Object.fromEntries(
+    Object.entries({
+      "gpt-5.4": { input: 2.5, cachedInput: 0.25, output: 15 },
+      "gpt-5.4-pro": { input: 30, output: 180 },
+      "gpt-5.2": { input: 1.75, cachedInput: 0.175, output: 14 },
+      "gpt-5.1": { input: 1.25, cachedInput: 0.125, output: 10 },
+      "gpt-5": { input: 1.25, cachedInput: 0.125, output: 10 },
+      "gpt-5-mini": { input: 0.25, cachedInput: 0.025, output: 2 },
+      "gpt-5-nano": { input: 0.05, cachedInput: 0.005, output: 0.4 },
+      "gpt-5.3-chat-latest": { input: 1.75, cachedInput: 0.175, output: 14 },
+      "gpt-5.2-chat-latest": { input: 1.75, cachedInput: 0.175, output: 14 },
+      "gpt-5.1-chat-latest": { input: 1.25, cachedInput: 0.125, output: 10 },
+      "gpt-5-chat-latest": { input: 1.25, cachedInput: 0.125, output: 10 },
+      "gpt-5.3-codex": { input: 1.75, cachedInput: 0.175, output: 14 },
+      "gpt-5.2-codex": { input: 1.75, cachedInput: 0.175, output: 14 },
+      "gpt-5.1-codex-max": { input: 1.25, cachedInput: 0.125, output: 10 },
+      "gpt-5.1-codex": { input: 1.25, cachedInput: 0.125, output: 10 },
+      "gpt-5-codex": { input: 1.25, cachedInput: 0.125, output: 10 },
+      "gpt-5.2-pro": { input: 21, output: 168 },
+      "gpt-5-pro": { input: 15, output: 120 },
+      "gpt-4.1": { input: 2, cachedInput: 0.5, output: 8 },
+      "gpt-4.1-mini": { input: 0.4, cachedInput: 0.1, output: 1.6 },
+      "gpt-4.1-nano": { input: 0.1, cachedInput: 0.025, output: 0.4 },
+      "gpt-4o": { input: 2.5, cachedInput: 1.25, output: 10 },
+      "gpt-4o-2024-05-13": { input: 5, output: 15 },
+      "gpt-4o-mini": { input: 0.15, cachedInput: 0.075, output: 0.6 },
+      "gpt-realtime": { input: 4, cachedInput: 0.4, output: 16 },
+      "gpt-realtime-1.5": { input: 4, cachedInput: 0.4, output: 16 },
+      "gpt-realtime-mini": { input: 0.6, cachedInput: 0.06, output: 2.4 },
+      "gpt-4o-realtime-preview": { input: 5, cachedInput: 2.5, output: 20 },
+      "gpt-4o-mini-realtime-preview": { input: 0.6, cachedInput: 0.3, output: 2.4 },
+      "gpt-audio": { input: 2.5, output: 10 },
+      "gpt-audio-1.5": { input: 2.5, output: 10 },
+      "gpt-audio-mini": { input: 0.6, output: 2.4 },
+      "gpt-4o-audio-preview": { input: 2.5, output: 10 },
+      "gpt-4o-mini-audio-preview": { input: 0.15, output: 0.6 },
+      o1: { input: 15, cachedInput: 7.5, output: 60 },
+      "o1-pro": { input: 150, output: 600 },
+      "o3-pro": { input: 20, output: 80 },
+      o3: { input: 2, cachedInput: 0.5, output: 8 },
+      "o3-deep-research": { input: 10, cachedInput: 2.5, output: 40 },
+      "o4-mini": { input: 1.1, cachedInput: 0.275, output: 4.4 },
+      "o4-mini-deep-research": { input: 2, cachedInput: 0.5, output: 8 },
+      "o3-mini": { input: 1.1, cachedInput: 0.55, output: 4.4 },
+      "o1-mini": { input: 1.1, cachedInput: 0.55, output: 4.4 },
+      "gpt-5.1-codex-mini": { input: 0.25, cachedInput: 0.025, output: 2 },
+      "codex-mini-latest": { input: 1.5, cachedInput: 0.375, output: 6 },
+      "gpt-5-search-api": { input: 1.25, cachedInput: 0.125, output: 10 },
+      "gpt-4o-mini-search-preview": { input: 0.15, output: 0.6 },
+      "gpt-4o-search-preview": { input: 2.5, output: 10 },
+      "computer-use-preview": { input: 3, output: 12 },
+      "gpt-image-1.5": { input: 5, cachedInput: 1.25, output: 10 },
+      "chatgpt-image-latest": { input: 5, cachedInput: 1.25, output: 10 },
+      "gpt-image-1": { input: 5, cachedInput: 1.25 },
+      "gpt-image-1-mini": { input: 2, cachedInput: 0.2 },
+    }).map(([modelId, pricing]) => [modelId, freezePricingPerMillion(pricing)])
+  )
+);
+
+const PRICING_TABLE = Object.freeze(
+  Object.fromEntries(
+    Object.entries(PRICING_PER_MILLION_TABLE).map(([modelId, pricing]) => [
+      modelId,
+      Object.freeze({
+        inputCostPerToken: toPerTokenPrice(pricing.input),
+        outputCostPerToken: toPerTokenPrice(pricing.output),
+        cacheReadInputTokenCost: toPerTokenPrice(pricing.cachedInput),
+        cacheCreationInputTokenCost: toPerTokenPrice(pricing.cacheCreationInput),
+      }),
+    ])
+  )
+);
+
+const PRICING_SUPPORTED_MODELS = Object.freeze(Object.keys(PRICING_TABLE).sort((a, b) => a.localeCompare(b)));
+const PRICING_NOTES = Object.freeze([
+  "Uses the OpenAI API Standard text-token pricing snapshot verified on 2026-03-06.",
+  "Does not include Flex, Priority, Batch, tool-call, storage, container, video, or other non-token charges.",
+  "Does not model the gpt-5.4 / gpt-5.4-pro long-context surcharge beyond 272K input tokens.",
+  "Models without an official standard text-token price remain on fallbackCost and are listed in unmappedModels.",
+]);
+const CODEX_API_PRICING = Object.freeze([
+  freezeCodexApiModel({
+    modelId: "gpt-5.3-codex",
+    label: "GPT-5.3 Codex",
+    apiStatus: "available",
+    apiStatusLabel: "API 可用",
+    notes: "当前最强的 Codex agentic coding 模型。",
+    tiers: {
+      standard: { input: 1.75, cachedInput: 0.175, output: 14 },
+      priority: { input: 3.5, cachedInput: 0.35, output: 28 },
+    },
   }),
-});
+  freezeCodexApiModel({
+    modelId: "gpt-5.2-codex",
+    label: "GPT-5.2 Codex",
+    apiStatus: "available",
+    apiStatusLabel: "API 可用",
+    notes: "上一代长时程 agentic coding 模型。",
+    tiers: {
+      standard: { input: 1.75, cachedInput: 0.175, output: 14 },
+      priority: { input: 3.5, cachedInput: 0.35, output: 28 },
+    },
+  }),
+  freezeCodexApiModel({
+    modelId: "gpt-5.1-codex-max",
+    label: "GPT-5.1 Codex Max",
+    apiStatus: "available",
+    apiStatusLabel: "API 可用",
+    notes: "更适合长时间运行任务。",
+    tiers: {
+      standard: { input: 1.25, cachedInput: 0.125, output: 10 },
+      priority: { input: 2.5, cachedInput: 0.25, output: 20 },
+    },
+  }),
+  freezeCodexApiModel({
+    modelId: "gpt-5.1-codex",
+    label: "GPT-5.1 Codex",
+    apiStatus: "available",
+    apiStatusLabel: "API 可用",
+    notes: "GPT-5.1 的 Codex 优化版本。",
+    tiers: {
+      standard: { input: 1.25, cachedInput: 0.125, output: 10 },
+      priority: { input: 2.5, cachedInput: 0.25, output: 20 },
+    },
+  }),
+  freezeCodexApiModel({
+    modelId: "gpt-5-codex",
+    label: "GPT-5 Codex",
+    apiStatus: "available",
+    apiStatusLabel: "API 可用",
+    notes: "GPT-5 系列早期 Codex 版本。",
+    tiers: {
+      standard: { input: 1.25, cachedInput: 0.125, output: 10 },
+      priority: { input: 2.5, cachedInput: 0.25, output: 20 },
+    },
+  }),
+  freezeCodexApiModel({
+    modelId: "gpt-5.1-codex-mini",
+    label: "GPT-5.1 Codex Mini",
+    apiStatus: "available",
+    apiStatusLabel: "API 可用",
+    notes: "更便宜的 Codex 小模型。",
+    tiers: {
+      standard: { input: 0.25, cachedInput: 0.025, output: 2 },
+    },
+  }),
+  freezeCodexApiModel({
+    modelId: "codex-mini-latest",
+    label: "codex-mini-latest",
+    apiStatus: "deprecated",
+    apiStatusLabel: "已弃用",
+    notes: "较早期的 Codex CLI 优化模型。",
+    tiers: {
+      standard: { input: 1.5, cachedInput: 0.375, output: 6 },
+    },
+  }),
+  freezeCodexApiModel({
+    modelId: "gpt-5.3-codex-spark",
+    label: "GPT-5.3 Codex Spark",
+    apiStatus: "unavailable",
+    apiStatusLabel: "暂未在 API 上线",
+    notes: "官方 Codex Pricing 页面注明研究预览，仅 ChatGPT Pro 提供。",
+    tiers: {},
+  }),
+]);
+
+function freezePricingPerMillion(pricing) {
+  return Object.freeze({
+    input: toNumber(pricing?.input),
+    output: toNumber(pricing?.output),
+    cachedInput: toNumber(pricing?.cachedInput),
+    cacheCreationInput: toNumber(pricing?.cacheCreationInput),
+  });
+}
+
+function freezeCodexApiModel(entry) {
+  const tiers = entry?.tiers || {};
+  return Object.freeze({
+    modelId: String(entry?.modelId || ""),
+    label: String(entry?.label || entry?.modelId || ""),
+    apiStatus: String(entry?.apiStatus || "available"),
+    apiStatusLabel: String(entry?.apiStatusLabel || "API 可用"),
+    notes: String(entry?.notes || ""),
+    tiers: Object.freeze(
+      Object.fromEntries(
+        Object.entries(tiers).map(([tier, pricing]) => [tier, freezePricingPerMillion(pricing)])
+      )
+    ),
+  });
+}
+
+function toPerTokenPrice(pricePerMillionTokens) {
+  return toNumber(pricePerMillionTokens) / 1_000_000;
+}
 
 function nowStamp() {
   const d = new Date();
@@ -138,13 +337,60 @@ function monthKeyFromDate(dateText) {
   return text.length >= 7 ? text.slice(0, 7) : "unknown";
 }
 
-function buildPricingOverrideMeta(appliedAt = new Date().toISOString()) {
+function sortModelIds(values) {
+  return [...new Set(values)].sort((a, b) => a.localeCompare(b));
+}
+
+function addUnmappedModel(target, modelId) {
+  const raw = String(modelId ?? "").trim();
+  if (!raw || getPricingRule(raw)) return;
+  target.add(raw);
+}
+
+function collectUnmappedModelsFromTokscaleData(overview, graph) {
+  const missing = new Set();
+  for (const entry of overview?.entries ?? []) {
+    addUnmappedModel(missing, entry?.model);
+  }
+  for (const day of graph?.contributions ?? []) {
+    for (const entry of day?.sources ?? []) {
+      addUnmappedModel(missing, entry?.modelId);
+    }
+  }
+  return sortModelIds(missing);
+}
+
+function collectUnmappedModelsFromSummary(summary) {
+  const missing = new Set();
+  for (const entry of summary?.models ?? []) {
+    addUnmappedModel(missing, entry?.model);
+  }
+  return sortModelIds(missing);
+}
+
+function buildPricingOverrideMeta(options = {}) {
+  const appliedAt = options.appliedAt || new Date().toISOString();
+  const unmappedModels = sortModelIds(options.unmappedModels || []);
   return {
     version: PRICING_OVERRIDE_VERSION,
     effectiveDate: PRICING_OVERRIDE_EFFECTIVE_DATE,
+    verifiedAt: PRICING_OVERRIDE_VERIFIED_AT,
     appliedAt,
+    tier: PRICING_TIER,
+    sourceUrls: PRICING_SOURCE_URLS,
     aliases: PRICING_MODEL_ALIASES,
+    supportedModels: PRICING_SUPPORTED_MODELS,
+    unmappedModels,
+    fallbackApplied: Boolean(options.fallbackApplied),
+    notes: PRICING_NOTES,
+    codexApiPricing: {
+      verifiedAt: PRICING_OVERRIDE_VERIFIED_AT,
+      sourceUrls: CODEX_PRICING_SOURCE_URLS,
+      note: "API key 模式按 token 计费；以下展示 Codex 相关模型的官方 API 价格快照。",
+      models: CODEX_API_PRICING,
+    },
     pricing: PRICING_TABLE,
+    pricingPerMillionTokens: PRICING_PER_MILLION_TABLE,
   };
 }
 
@@ -490,6 +736,7 @@ function buildSummaryFromTokscaleData({
   const daily = mapDailyContributions(graph?.contributions);
   const monthlyData = mapMonthlyFromContributions(graph?.contributions, monthly?.entries);
   const sources = aggregateSourcesFromContributions(graph?.contributions);
+  const unmappedModels = collectUnmappedModelsFromTokscaleData(overview, graph);
 
   const totals = {
     input: toNumber(overview?.totalInput),
@@ -532,7 +779,10 @@ function buildSummaryFromTokscaleData({
       reportMs: toNumber(performance?.reportMs),
       monthlyMs: toNumber(performance?.monthlyMs),
     },
-    pricingOverride: buildPricingOverrideMeta(),
+    pricingOverride: buildPricingOverrideMeta({
+      appliedAt: generatedAt || new Date().toISOString(),
+      unmappedModels,
+    }),
   };
 }
 
@@ -616,7 +866,10 @@ function resolveProjectPath(relativePath) {
 }
 
 function hasCurrentPricingOverride(summary) {
-  return summary?.pricingOverride?.version === PRICING_OVERRIDE_VERSION;
+  return (
+    summary?.pricingOverride?.version === PRICING_OVERRIDE_VERSION &&
+    Array.isArray(summary?.pricingOverride?.codexApiPricing?.models)
+  );
 }
 
 async function rebuildSummaryFromRawFiles(summary) {
@@ -712,10 +965,11 @@ function applySummaryOverrideFallback(summary) {
     averagePerDayCost,
     maxSingleDayCost,
   };
-  next.pricingOverride = {
-    ...buildPricingOverrideMeta(),
+  next.pricingOverride = buildPricingOverrideMeta({
+    appliedAt: String(next.generatedAt || new Date().toISOString()),
+    unmappedModels: collectUnmappedModelsFromSummary(next),
     fallbackApplied: true,
-  };
+  });
 
   return next;
 }

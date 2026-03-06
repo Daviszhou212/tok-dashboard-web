@@ -80,12 +80,24 @@ const el = {
   metricMessages: document.getElementById("metricMessages"),
   metricGeneratedAt: document.getElementById("metricGeneratedAt"),
   modelsTableBody: document.querySelector("#modelsTable tbody"),
+  codexPricingMeta: document.getElementById("codexPricingMeta"),
+  codexPricingTableBody: document.querySelector("#codexPricingTable tbody"),
   dailyTableBody: document.querySelector("#dailyTable tbody"),
   dailyChart: document.getElementById("dailyChart"),
   sourceChart: document.getElementById("sourceChart"),
   modelChart: document.getElementById("modelChart"),
   modelSortButtons: document.querySelectorAll("[data-model-sort]"),
 };
+
+function escapeHtml(value) {
+  return String(value ?? "").replace(/[&<>"']/g, (char) => {
+    if (char === "&") return "&amp;";
+    if (char === "<") return "&lt;";
+    if (char === ">") return "&gt;";
+    if (char === '"') return "&quot;";
+    return "&#39;";
+  });
+}
 
 function fmtNum(value) {
   return Number(value || 0).toLocaleString("zh-CN");
@@ -103,6 +115,15 @@ function fmtTime(ts) {
   const d = new Date(ts);
   if (Number.isNaN(d.getTime())) return String(ts);
   return d.toLocaleString("zh-CN", { hour12: false });
+}
+
+function fmtPricePerMillion(value) {
+  const num = Number(value);
+  if (!Number.isFinite(num) || num <= 0) return "—";
+  return `$${num.toLocaleString("zh-CN", {
+    minimumFractionDigits: 0,
+    maximumFractionDigits: 3,
+  })}`;
 }
 
 function setStatus(text, type = "muted") {
@@ -319,6 +340,75 @@ function renderDailyTable(summary) {
       </tr>
     `
     )
+    .join("");
+}
+
+function getCodexUsageSet(summary) {
+  const used = new Set();
+  for (const row of summary?.models || []) {
+    used.add(String(row?.model || "").trim().toLowerCase());
+  }
+  return used;
+}
+
+function renderCodexPricing(summary) {
+  const pricing = summary?.pricingOverride?.codexApiPricing;
+  const rows = Array.isArray(pricing?.models) ? pricing.models : [];
+  const usedModels = getCodexUsageSet(summary);
+  const usedCount = rows.filter((row) => usedModels.has(String(row?.modelId || "").toLowerCase())).length;
+  const sourceLinks = (pricing?.sourceUrls || [])
+    .map(
+      (url, index) =>
+        `<a href="${escapeHtml(url)}" target="_blank" rel="noreferrer">官方来源 ${index + 1}</a>`
+    )
+    .join("");
+
+  el.codexPricingMeta.innerHTML = `
+    <span class="meta-chip"><strong>核验日期</strong><span>${escapeHtml(pricing?.verifiedAt || "-")}</span></span>
+    <span class="meta-chip"><strong>模型数</strong><span>${fmtNum(rows.length)}</span></span>
+    <span class="meta-chip"><strong>最近使用</strong><span>${fmtNum(usedCount)}</span></span>
+    <span class="meta-chip meta-chip-wide"><strong>说明</strong><span>${escapeHtml(
+      pricing?.note || "当前没有 Codex API 价格快照。"
+    )}</span></span>
+    <span class="meta-links">${sourceLinks}</span>
+  `;
+
+  el.codexPricingTableBody.innerHTML = rows
+    .map((row) => {
+      const standard = row?.tiers?.standard || {};
+      const priority = row?.tiers?.priority || {};
+      const usedBadge = usedModels.has(String(row?.modelId || "").toLowerCase())
+        ? '<span class="model-badge is-used">最近使用</span>'
+        : "";
+      const statusClass =
+        row?.apiStatus === "available"
+          ? "is-available"
+          : row?.apiStatus === "deprecated"
+            ? "is-deprecated"
+            : "is-unavailable";
+
+      return `
+        <tr>
+          <td>
+            <div class="model-cell">
+              <div class="model-title-line">
+                <strong>${escapeHtml(row?.label || row?.modelId || "-")}</strong>
+                ${usedBadge}
+              </div>
+              <span class="model-id">${escapeHtml(row?.modelId || "-")}</span>
+            </div>
+          </td>
+          <td><span class="status-pill ${statusClass}">${escapeHtml(row?.apiStatusLabel || "-")}</span></td>
+          <td>${fmtPricePerMillion(standard.input)}</td>
+          <td>${fmtPricePerMillion(standard.cachedInput)}</td>
+          <td>${fmtPricePerMillion(standard.output)}</td>
+          <td>${fmtPricePerMillion(priority.input)}</td>
+          <td>${fmtPricePerMillion(priority.cachedInput)}</td>
+          <td>${fmtPricePerMillion(priority.output)}</td>
+          <td class="note-cell">${escapeHtml(row?.notes || "-")}</td>
+        </tr>
+      `;
+    })
     .join("");
 }
 
@@ -561,6 +651,7 @@ function renderAll() {
   updateModelSortButtons();
   renderMetrics(state.summary);
   renderModelsTable(state.summary);
+  renderCodexPricing(state.summary);
   renderDailyTable(state.summary);
   renderDailyChart(state.summary);
   renderSourceChart(state.summary);
